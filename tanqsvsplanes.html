@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sky Defender: Tank vs Planes</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #222;
+            font-family: 'Courier New', Courier, monospace;
+            user-select: none;
+        }
+        canvas {
+            display: block;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 20px;
+            box-sizing: border-box;
+        }
+        #score-board {
+            color: #0f0;
+            font-size: 24px;
+            text-shadow: 0 0 5px #0f0;
+        }
+        #health-bar-container {
+            width: 300px;
+            height: 20px;
+            background: #333;
+            border: 2px solid #555;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        #health-bar {
+            width: 100%;
+            height: 100%;
+            background: #f00;
+            transition: width 0.2s;
+        }
+        #game-over-screen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.8);
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            pointer-events: auto;
+            z-index: 100;
+        }
+        h1 {
+            color: #fff;
+            font-size: 48px;
+            margin-bottom: 10px;
+            text-transform: uppercase;
+            letter-spacing: 5px;
+        }
+        p {
+            color: #aaa;
+            font-size: 20px;
+            margin-bottom: 30px;
+        }
+        button {
+            background: #0f0;
+            color: #000;
+            border: none;
+            padding: 15px 40px;
+            font-size: 24px;
+            font-family: inherit;
+            font-weight: bold;
+            cursor: pointer;
+            box-shadow: 0 0 15px #0f0;
+            border-radius: 5px;
+            transition: transform 0.1s;
+        }
+        button:hover {
+            transform: scale(1.05);
+            background: #5f5;
+        }
+        #controls-hint {
+            color: rgba(255, 255, 255, 0.5);
+            text-align: center;
+            margin-bottom: 20px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; width:100%;">
+            <div id="score-board">SCORE: <span id="score-val">0</span></div>
+            <div id="health-bar-container">
+                <div id="health-bar"></div>
+            </div>
+        </div>
+        <div id="controls-hint">WASD / ARROWS to Move | MOUSE to Aim & Shoot</div>
+    </div>
+
+    <div id="game-over-screen">
+        <h1>MISSION FAILED</h1>
+        <p>Final Score: <span id="final-score">0</span></p>
+        <button id="restart-btn">RESTART MISSION</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreEl = document.getElementById('score-val');
+        const healthBarEl = document.getElementById('health-bar');
+        const gameOverScreen = document.getElementById('game-over-screen');
+        const finalScoreEl = document.getElementById('final-score');
+        const restartBtn = document.getElementById('restart-btn');
+
+        let width, height;
+        let score = 0;
+        let gameActive = true;
+        let frameCount = 0;
+
+        // Input State
+        const keys = {
+            ArrowLeft: false,
+            ArrowRight: false,
+            a: false,
+            d: false
+        };
+        const mouse = { x: 0, y: 0, isDown: false };
+
+        // Game Objects
+        let tank;
+        let bullets = [];
+        let planes = [];
+        let bombs = [];
+        let particles = [];
+        let clouds = [];
+
+        // --- Classes ---
+
+        class Particle {
+            constructor(x, y, color, speed) {
+                this.x = x;
+                this.y = y;
+                this.color = color;
+                const angle = Math.random() * Math.PI * 2;
+                const velocity = Math.random() * speed;
+                this.vx = Math.cos(angle) * velocity;
+                this.vy = Math.sin(angle) * velocity;
+                this.life = 1.0;
+                this.decay = Math.random() * 0.03 + 0.02;
+                this.size = Math.random() * 4 + 2;
+            }
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life -= this.decay;
+                this.size *= 0.95;
+            }
+            draw(ctx) {
+                ctx.globalAlpha = this.life;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 1.0;
+            }
+        }
+
+        class Cloud {
+            constructor() {
+                this.x = Math.random() * width;
+                this.y = Math.random() * (height / 2);
+                this.speed = Math.random() * 0.5 + 0.1;
+                this.size = Math.random() * 0.5 + 0.5;
+            }
+            update() {
+                this.x += this.speed;
+                if (this.x > width + 100) this.x = -100;
+            }
+            draw(ctx) {
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 40 * this.size, 0, Math.PI * 2);
+                ctx.arc(this.x + 30 * this.size, this.y - 10 * this.size, 50 * this.size, 0, Math.PI * 2);
+                ctx.arc(this.x + 70 * this.size, this.y + 5 * this.size, 35 * this.size, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        class Tank {
+            constructor() {
+                this.width = 60;
+                this.height = 30;
+                this.x = width / 2;
+                this.y = height - 50;
+                this.speed = 5;
+                this.angle = -Math.PI / 2;
+                this.color = '#4CAF50';
+                this.maxHealth = 100;
+                this.health = 100;
+                this.lastShot = 0;
+                this.cooldown = 15; // frames
+            }
+
+            update() {
+                // Movement
+                if (keys.ArrowLeft || keys.a) this.x -= this.speed;
+                if (keys.ArrowRight || keys.d) this.x += this.speed;
+
+                // Clamp position
+                this.x = Math.max(this.width/2, Math.min(width - this.width/2, this.x));
+
+                // Aiming
+                const dx = mouse.x - this.x;
+                const dy = mouse.y - (this.y - 15);
+                this.angle = Math.atan2(dy, dx);
+
+                // Clamp angle (don't shoot into ground)
+                if (this.angle > 0) this.angle = this.angle > Math.PI/2 ? Math.PI : 0;
+
+                // Shooting
+                if (mouse.isDown && frameCount - this.lastShot > this.cooldown) {
+                    this.shoot();
+                }
+            }
+
+            shoot() {
+                const barrelLen = 40;
+                const bx = this.x + Math.cos(this.angle) * barrelLen;
+                const by = (this.y - 15) + Math.sin(this.angle) * barrelLen;
+                
+                bullets.push(new Bullet(bx, by, this.angle));
+                
+                // Recoil effect
+                this.y += 2;
+                setTimeout(() => { if(this) this.y -= 2; }, 50);
+
+                this.lastShot = frameCount;
+            }
+
+            takeDamage(amount) {
+                this.health -= amount;
+                healthBarEl.style.width = (this.health / this.maxHealth * 100) + '%';
+                
+                // Visual feedback
+                for (let i = 0; i < 10; i++) {
+                    particles.push(new Particle(this.x + (Math.random()-0.5)*40, this.y, '#ffaa00', 3));
+                }
+
+                if (this.health <= 0) {
+                    endGame();
+                }
+            }
+
+            draw(ctx) {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+
+                // Tracks
+                ctx.fillStyle = '#111';
+                ctx.fillRect(-35, 15, 70, 10);
+                // Wheels effect
+                ctx.fillStyle = '#333';
+                for(let i=-30; i<=30; i+=15) {
+                    ctx.beginPath();
+                    ctx.arc(i, 20, 4, 0, Math.PI*2);
+                    ctx.fill();
+                }
+
+                // Body
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.moveTo(-30, 15);
+                ctx.lineTo(30, 15);
+                ctx.lineTo(20, -10);
+                ctx.lineTo(-20, -10);
+                ctx.closePath();
+                ctx.fill();
+                ctx.strokeStyle = '#2E7D32';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // Turret
+                ctx.translate(0, -15);
+                ctx.rotate(this.angle);
+                
+                // Barrel
+                ctx.fillStyle = '#2E7D32';
+                ctx.fillRect(0, -5, 40, 10);
+                ctx.fillStyle = '#1B5E20';
+                ctx.fillRect(35, -6, 8, 12); // Muzzle
+
+                // Turret Head
+                ctx.fillStyle = '#66BB6A';
+                ctx.beginPath();
+                ctx.arc(0, 0, 12, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.restore();
+            }
+        }
+
+        class Bullet {
+            constructor(x, y, angle) {
+                this.x = x;
+                this.y = y;
+                this.speed = 12;
+                this.vx = Math.cos(angle) * this.speed;
+                this.vy = Math.sin(angle) * this.speed;
+                this.radius = 3;
+                this.active = true;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Trail
+                if (Math.random() > 0.5) {
+                    particles.push(new Particle(this.x, this.y, 'rgba(255, 255, 200, 0.5)', 1));
+                }
+
+                if (this.x < 0 || this.x > width || this.y < 0 || this.y > height) {
+                    this.active = false;
+                }
+            }
+
+            draw(ctx) {
+                ctx.fillStyle = '#FFF';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        class Plane {
+            constructor() {
+                this.y = Math.random() * (height / 2.5) + 50;
+                this.direction = Math.random() > 0.5 ? 1 : -1;
+                this.x = this.direction === 1 ? -50 : width + 50;
+                this.speed = Math.random() * 3 + 2;
+                this.width = 50;
+                this.height = 20;
+                this.active = true;
+                this.hasBombed = false;
+                this.color = Math.random() > 0.8 ? '#b71c1c' : '#607D8B'; // Red planes are faster
+                if (this.color === '#b71c1c') this.speed *= 1.5;
+            }
+
+            update() {
+                this.x += this.speed * this.direction;
+
+                // Drop bomb logic
+                if (!this.hasBombed && Math.abs(this.x - tank.x) < 100 && Math.random() < 0.05) {
+                    this.dropBomb();
+                }
+
+                // Bounds check
+                if ((this.direction === 1 && this.x > width + 100) || 
+                    (this.direction === -1 && this.x < -100)) {
+                    this.active = false;
+                }
+            }
+
+            dropBomb() {
+                this.hasBombed = true;
+                bombs.push(new Bomb(this.x, this.y + 10, this.speed * this.direction * 0.5));
+            }
+
+            draw(ctx) {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.scale(this.direction, 1);
+
+                // Body
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.moveTo(-25, -5);
+                ctx.lineTo(25, 0);
+                ctx.lineTo(-25, 5);
+                ctx.fill();
+
+                // Wings
+                ctx.fillStyle = '#455A64';
+                ctx.beginPath();
+                ctx.moveTo(-5, -5);
+                ctx.lineTo(5, -20); // Top wing
+                ctx.lineTo(15, -5);
+                ctx.fill();
+                
+                ctx.beginPath();
+                ctx.moveTo(-5, 5);
+                ctx.lineTo(5, 15); // Bottom wing
+                ctx.lineTo(15, 5);
+                ctx.fill();
+
+                // Tail
+                ctx.beginPath();
+                ctx.moveTo(-20, -5);
+                ctx.lineTo(-25, -15);
+                ctx.lineTo(-15, -5);
+                ctx.fill();
+
+                // Propeller
+                if (frameCount % 4 < 2) {
+                    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+                    ctx.fillRect(25, -10, 2, 20);
+                }
+
+                ctx.restore();
+            }
+        }
+
+        class Bomb {
+            constructor(x, y, vx) {
+                this.x = x;
+                this.y = y;
+                this.vx = vx;
+                this.vy = 0;
+                this.gravity = 0.2;
+                this.active = true;
+            }
+
+            update() {
+                this.vy += this.gravity;
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Rotate visually based on velocity
+                this.angle = Math.atan2(this.vy, this.vx);
+
+                if (this.y > height - 20) { // Ground hit
+                    this.explode();
+                }
+            }
+
+            explode() {
+                this.active = false;
+                createExplosion(this.x, this.y, '#555'); // Ground hit dust
+                
+                // Check damage to tank (AoE)
+                const dist = Math.hypot(this.x - tank.x, this.y - tank.y);
+                if (dist < 60) {
+                    tank.takeDamage(20);
+                }
+            }
+
+            draw(ctx) {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.rotate(Math.atan2(this.vy, this.vx));
+                
+                ctx.fillStyle = '#111';
+                ctx.beginPath();
+                ctx.ellipse(0, 0, 8, 4, 0, 0, Math.PI*2);
+                ctx.fill();
+                
+                // Fin
+                ctx.fillStyle = '#f00';
+                ctx.fillRect(-8, -4, 4, 8);
+
+                ctx.restore();
+            }
+        }
+
+        // --- Utils ---
+
+        function createExplosion(x, y, color = '#ffaa00') {
+            for (let i = 0; i < 15; i++) {
+                particles.push(new Particle(x, y, color, 5));
+            }
+            for (let i = 0; i < 5; i++) {
+                particles.push(new Particle(x, y, '#fff', 3));
+            }
+        }
+
+        function checkCollisions() {
+            // Bullets hitting Planes
+            bullets.forEach(bullet => {
+                planes.forEach(plane => {
+                    if (bullet.active && plane.active) {
+                        const dist = Math.hypot(bullet.x - plane.x, bullet.y - plane.y);
+                        if (dist < 25) {
+                            bullet.active = false;
+                            plane.active = false;
+                            createExplosion(plane.x, plane.y);
+                            score += (plane.color === '#b71c1c' ? 200 : 100);
+                            scoreEl.textContent = score;
+                        }
+                    }
+                });
+                
+                // Bullets hitting Bombs (Skill shot!)
+                bombs.forEach(bomb => {
+                     if (bullet.active && bomb.active) {
+                        const dist = Math.hypot(bullet.x - bomb.x, bullet.y - bomb.y);
+                        if (dist < 15) {
+                            bullet.active = false;
+                            bomb.active = false;
+                            createExplosion(bomb.x, bomb.y);
+                            score += 50;
+                            scoreEl.textContent = score;
+                        }
+                     }
+                });
+            });
+
+            // Tank Body Collision (Direct hit check)
+            bombs.forEach(bomb => {
+                if (bomb.active) {
+                     const dist = Math.hypot(bomb.x - tank.x, bomb.y - (tank.y-10));
+                     if (dist < 25) {
+                         bomb.explode(); // Triggers AoE damage
+                     }
+                }
+            });
+        }
+
+        // --- Loop ---
+
+        function init() {
+            width = canvas.width = window.innerWidth;
+            height = canvas.height = window.innerHeight;
+            tank = new Tank();
+            
+            // Reset arrays
+            bullets = [];
+            planes = [];
+            bombs = [];
+            particles = [];
+            clouds = [];
+
+            // Spawn initial clouds
+            for(let i=0; i<5; i++) clouds.push(new Cloud());
+
+            score = 0;
+            scoreEl.textContent = '0';
+            healthBarEl.style.width = '100%';
+            gameActive = true;
+            gameOverScreen.style.display = 'none';
+            
+            loop();
+        }
+
+        function loop() {
+            if (!gameActive) return;
+            requestAnimationFrame(loop);
+            frameCount++;
+
+            // Clear
+            ctx.fillStyle = '#87CEEB'; // Sky blue
+            ctx.fillRect(0, 0, width, height);
+
+            // Sun
+            ctx.fillStyle = '#FFD700';
+            ctx.beginPath();
+            ctx.arc(width - 80, 80, 50, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Clouds
+            clouds.forEach(c => { c.update(); c.draw(ctx); });
+
+            // Ground
+            ctx.fillStyle = '#388E3C';
+            ctx.fillRect(0, height - 40, width, 40);
+            ctx.fillStyle = '#4CAF50'; // Grass top
+            ctx.fillRect(0, height - 45, width, 10);
+
+            // Spawning
+            if (frameCount % 100 === 0) {
+                planes.push(new Plane());
+            }
+            // Harder difficulty
+            if (score > 1000 && frameCount % 120 === 60) {
+                 planes.push(new Plane());
+            }
+
+            // Update & Draw Objects
+            tank.update();
+            tank.draw(ctx);
+
+            planes.forEach(p => { p.update(); p.draw(ctx); });
+            planes = planes.filter(p => p.active);
+
+            bullets.forEach(b => { b.update(); b.draw(ctx); });
+            bullets = bullets.filter(b => b.active);
+
+            bombs.forEach(b => { b.update(); b.draw(ctx); });
+            bombs = bombs.filter(b => b.active);
+
+            particles.forEach(p => { p.update(); p.draw(ctx); });
+            particles = particles.filter(p => p.life > 0);
+
+            checkCollisions();
+        }
+
+        function endGame() {
+            gameActive = false;
+            finalScoreEl.textContent = score;
+            gameOverScreen.style.display = 'flex';
+        }
+
+        // --- Events ---
+
+        window.addEventListener('resize', () => {
+            width = canvas.width = window.innerWidth;
+            height = canvas.height = window.innerHeight;
+            if(tank) tank.y = height - 50;
+        });
+
+        window.addEventListener('keydown', e => {
+            if (keys.hasOwnProperty(e.key)) keys[e.key] = true;
+        });
+
+        window.addEventListener('keyup', e => {
+            if (keys.hasOwnProperty(e.key)) keys[e.key] = false;
+        });
+
+        window.addEventListener('mousemove', e => {
+            mouse.x = e.clientX;
+            mouse.y = e.clientY;
+        });
+
+        window.addEventListener('mousedown', () => mouse.isDown = true);
+        window.addEventListener('mouseup', () => mouse.isDown = false);
+        
+        restartBtn.addEventListener('click', init);
+
+        // Start
+        init();
+
+    </script>
+</body>
+</html>
